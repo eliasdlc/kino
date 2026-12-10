@@ -78,3 +78,9 @@ PLAN.md
 
 # Written by scripts/medir-presupuesto.mjs; CI keeps it as an artifact.
 perf/results.json
+
+# Cloudflare: el bundle de OpenNext, el estado local de wrangler y sus secretos de local
+.open-next/
+.wrangler/
+.dev.vars
+.dev.vars.*

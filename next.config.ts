@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
-import { withSentryConfig } from "@sentry/nextjs";
+// En la v11 la config vive en su propio punto de entrada: importarla desde
+// `@sentry/nextjs` arrastraba el plugin de build al bundle del servidor.
+import { withSentryConfig } from "@sentry/nextjs/config";
 import withPWAInit from "@ducanh2912/next-pwa";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+
+// En `pnpm dev` le da a `getCloudflareContext()` los bindings de `wrangler.jsonc`
+// (el bucket `KINO_IMAGES`, simulado en local), para que la subida de imágenes
+// funcione igual que en el Worker. En el build no hace nada.
+if (process.env.NODE_ENV === "development") {
+  initOpenNextCloudflareForDev();
+}
 
 // KIN-57 · Un solo service worker. Antes convivían el generado por next-pwa y
 // un `public/kino-sw.js` escrito a mano que sólo se registraba al activar las

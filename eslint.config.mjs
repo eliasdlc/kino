@@ -22,6 +22,9 @@ const eslintConfig = defineConfig([
     "public/fallback-*.js",
     // Lo escribe `npx convex dev` en cada cambio del schema o de una función.
     "convex/_generated/**",
+    // Lo escriben `pnpm cf:build` (OpenNext) y wrangler: bundle, no código nuestro.
+    ".open-next/**",
+    ".wrangler/**",
   ]),
 ]);
 

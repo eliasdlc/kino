@@ -22,20 +22,27 @@ import { stripQuery } from "./strip-query";
 
 /**
  * Sin DSN, Sentry queda inerte en vez de roto. Es el estado normal en local y
- * mientras la clave no esté cargada en Vercel: la app arranca igual y nadie
- * tiene que acordarse de comentar nada.
+ * mientras la clave no esté cargada en el despliegue: la app arranca igual y
+ * nadie tiene que acordarse de comentar nada.
  */
 const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN ?? "";
 
 /**
  * El commit desplegado. Es lo que convierte "falla algo" en "falla desde el
  * despliegue de ayer", y sin él una traza de producción no se puede situar.
+ * `scripts/cloudflare-build.sh` lo hornea en `NEXT_PUBLIC_SENTRY_RELEASE`; las
+ * de Vercel quedan para los builds que todavía salgan de allí.
  */
 const SENTRY_RELEASE =
-  process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ?? process.env.VERCEL_GIT_COMMIT_SHA;
+  process.env.NEXT_PUBLIC_SENTRY_RELEASE ??
+  process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ??
+  process.env.VERCEL_GIT_COMMIT_SHA;
 
 const SENTRY_ENVIRONMENT =
-  process.env.NEXT_PUBLIC_VERCEL_ENV ?? process.env.VERCEL_ENV ?? "development";
+  process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT ??
+  process.env.NEXT_PUBLIC_VERCEL_ENV ??
+  process.env.VERCEL_ENV ??
+  "development";
 
 /**
  * Errores que no son de la app. Casi todos vienen de extensiones inyectando
@@ -144,3 +151,23 @@ export const sentryBaseOptions = {
   // trazas de performance son el grueso de la cuota del plan gratuito.
   tracesSampleRate: 0,
 } as const;
+
+/**
+ * Las mismas opciones para el servidor en un Worker de Cloudflare (`worker.ts`).
+ * Allí el DSN, el entorno y la versión llegan como bindings del Worker y no en
+ * `process.env` al cargar el módulo, así que se pasan aquí en vez de leerse
+ * arriba. El recorte y los filtros no cambian.
+ */
+export function sentryWorkerOptions(input: {
+  dsn: string;
+  environment?: string;
+  release?: string;
+}) {
+  return {
+    ...sentryBaseOptions,
+    dsn: input.dsn,
+    enabled: Boolean(input.dsn),
+    environment: input.environment ?? sentryBaseOptions.environment,
+    release: input.release ?? sentryBaseOptions.release,
+  };
+}

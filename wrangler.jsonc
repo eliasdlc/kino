@@ -1,0 +1,42 @@
+// El Worker que sirve Kino en Cloudflare, construido con OpenNext
+// (`pnpm cf:build`). Las variables que son secretas no viven aquí: van con
+// `wrangler secret put` y están descritas en `.env.example`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kino",
+  "account_id": "74d742a56640ae60d418d27091edabee",
+  // `worker.ts` envuelve el Worker que genera OpenNext con Sentry; sin él, los
+  // errores del servidor no llegarían a ninguna parte.
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      // OpenNext se llama a sí mismo por aquí; el nombre tiene que ser el del Worker.
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "kino"
+    }
+  ],
+  "r2_buckets": [
+    {
+      // Las imágenes y notas de voz que sube la gente (`src/features/uploads`).
+      // Las claves son las mismas que tenían en Vercel Blob: `u/<userId>/<uuid>.<ext>`.
+      "binding": "KINO_IMAGES",
+      "bucket_name": "kino-images"
+    }
+  ],
+  // El id de la versión desplegada, que Sentry usa como release.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "observability": { "enabled": true },
+  "vars": {
+    // Públicas por naturaleza: también van horneadas en el bundle del navegador.
+    "NEXT_PUBLIC_APP_URL": "https://www.usekino.dev",
+    "SENTRY_ENVIRONMENT": "production"
+  }
+}
