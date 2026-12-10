@@ -4,6 +4,7 @@ import {
   scrubBreadcrumb,
   scrubEvent,
   sentryBaseOptions,
+  sentryWorkerOptions,
 } from "./sentry-options";
 
 /**
@@ -163,5 +164,34 @@ describe("sin clave, inerte en vez de roto", () => {
 
   it("no pide los datos personales que el SDK manda si se los pides", () => {
     expect(sentryBaseOptions.sendDefaultPii).toBe(false);
+  });
+});
+
+describe("el servidor en un Worker de Cloudflare", () => {
+  // En el Worker el DSN llega como variable del Worker (`worker.ts`), no en
+  // `process.env` al cargar el módulo. Lo que se prueba: con DSN reporta,
+  // sin él queda inerte, y el recorte de datos personales viaja igual.
+  it("con el DSN del Worker queda encendido y con su entorno y release", () => {
+    const options = sentryWorkerOptions({
+      dsn: "https://clave@o1.ingest.sentry.io/1",
+      environment: "production",
+      release: "abc1234",
+    });
+    expect(options.enabled).toBe(true);
+    expect(options.dsn).toBe("https://clave@o1.ingest.sentry.io/1");
+    expect(options.environment).toBe("production");
+    expect(options.release).toBe("abc1234");
+  });
+
+  it("sin DSN queda inerte", () => {
+    expect(sentryWorkerOptions({ dsn: "" }).enabled).toBe(false);
+  });
+
+  it("lleva el mismo recorte que el navegador y la API", () => {
+    const options = sentryWorkerOptions({ dsn: "https://clave@o1.ingest.sentry.io/1" });
+    expect(options.beforeSend).toBe(scrubEvent);
+    expect(options.beforeBreadcrumb).toBe(scrubBreadcrumb);
+    expect(options.sendDefaultPii).toBe(false);
+    expect(options.tracesSampleRate).toBe(0);
   });
 });

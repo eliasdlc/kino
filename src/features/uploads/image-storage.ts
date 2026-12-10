@@ -1,4 +1,5 @@
-import { put, del, list } from "@vercel/blob";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { SITE_URL } from "@/shared/lib/site-url";
 
 /**
  * Prefijo de todas las imágenes de un usuario dentro del store.
@@ -14,8 +15,9 @@ export function userKeyPrefix(userId: string): string {
 
 /**
  * Abstracción de almacenamiento de imágenes (Writing W2, §5.3). El resto de la app
- * habla con esta interfaz, nunca con Vercel Blob directamente: migrar a Cloudflare
- * R2 (10GB gratis, egress $0, S3-compatible) es cambiar el adapter, no una feature.
+ * habla con esta interfaz, nunca con el bucket directamente. Hoy la implementa
+ * Cloudflare R2; antes la implementaba Vercel Blob, y el cambio fue sólo el
+ * adapter de abajo.
  */
 export interface ImageStorage {
   upload(input: {
@@ -54,9 +56,10 @@ export interface StoredBlob {
 }
 
 /**
- * ¿La URL apunta a un store de Vercel Blob? Es la barrera que impide que el
- * servidor se descargue una URL cualquiera del contenido del usuario (SSRF), así
- * que se compara el sufijo **con el punto delante**: sin él, un host del estilo
+ * ¿La URL apunta a un store de Vercel Blob? Las imágenes subidas antes de la
+ * mudanza a Cloudflare siguen guardadas en el contenido con esa URL, y sus
+ * objetos se copiaron a R2 con la misma ruta, así que siguen siendo propias.
+ * Se compara el sufijo **con el punto delante**: sin él, un host del estilo
  * `evilblob.vercel-storage.com` pasaría el filtro.
  */
 export function isVercelBlobUrl(url: string): boolean {
@@ -70,8 +73,83 @@ export function isVercelBlobUrl(url: string): boolean {
   }
 }
 
-class VercelBlobStorage implements ImageStorage {
-  constructor(private token: string) {}
+/** Una clave del bucket: `u/<userId>/<archivo>`, sin más niveles ni `..`. */
+const KEY_PATTERN = /^u\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.[a-z0-9]+$/;
+
+export function isImageKey(key: string): boolean {
+  return KEY_PATTERN.test(key);
+}
+
+/**
+ * La clave en el bucket de una URL propia, o `null` si la URL no es del store.
+ *
+ * Son propias dos formas, y las dos guardan la clave como ruta:
+ *  - la de ahora, `<sitio>/u/<userId>/<archivo>`, que sirve
+ *    `src/app/u/[userId]/[file]/route.ts` desde R2;
+ *  - la de antes, `https://<store>.public.blob.vercel-storage.com/u/...`.
+ *
+ * Por eso el barrido de huérfanas, que compara rutas (`toBlobKey`), reconoce
+ * igual una imagen vieja y una nueva.
+ */
+export function imageKeyFromUrl(url: string, siteUrl: string = SITE_URL): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const own = isVercelBlobUrl(url) || isSiteUrl(parsed, siteUrl);
+  if (!own) return null;
+  const key = decodeURIComponent(parsed.pathname).replace(/^\//, "");
+  return isImageKey(key) ? key : null;
+}
+
+function isSiteUrl(parsed: URL, siteUrl: string): boolean {
+  try {
+    const site = new URL(siteUrl);
+    // `http` sólo vale cuando el propio sitio es `http`, que es el caso de local.
+    return parsed.protocol === site.protocol && parsed.host.toLowerCase() === site.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/** La URL pública de una clave: la ruta que la sirve desde el bucket. */
+export function imageUrlForKey(key: string, siteUrl: string = SITE_URL): string {
+  return `${siteUrl.replace(/\/$/, "")}/${key}`;
+}
+
+/**
+ * Lo que este adapter usa de un binding de R2. Declararlo aquí, en vez de traer
+ * los tipos globales de Workers, deja probarlo con un objeto en memoria y no
+ * mezcla los tipos del runtime de Cloudflare con los del DOM en todo el proyecto.
+ */
+export interface R2BucketLike {
+  put(
+    key: string,
+    value: ArrayBuffer,
+    options?: { httpMetadata?: { contentType?: string; cacheControl?: string } },
+  ): Promise<unknown>;
+  get(key: string): Promise<{
+    arrayBuffer(): Promise<ArrayBuffer>;
+    httpMetadata?: { contentType?: string };
+  } | null>;
+  delete(keys: string | string[]): Promise<void>;
+  list(options: { prefix: string; cursor?: string; limit?: number }): Promise<{
+    objects: Array<{ key: string; size: number; uploaded: Date }>;
+    truncated: boolean;
+    cursor?: string;
+  }>;
+}
+
+/** Un año e inmutable: la clave lleva un UUID y nunca se reescribe. */
+export const IMAGE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
+export class R2ImageStorage implements ImageStorage {
+  constructor(
+    private bucket: R2BucketLike,
+    private siteUrl: string = SITE_URL,
+  ) {}
 
   async upload(input: {
     data: ArrayBuffer | Buffer;
@@ -79,67 +157,86 @@ class VercelBlobStorage implements ImageStorage {
     keyPrefix: string;
     ext: string;
   }): Promise<{ url: string }> {
-    const pathname = `${input.keyPrefix}/${crypto.randomUUID()}.${input.ext}`;
-    const blob = await put(pathname, input.data, {
-      access: "public",
-      contentType: input.contentType,
-      token: this.token,
-      addRandomSuffix: false,
+    const key = `${input.keyPrefix}/${crypto.randomUUID()}.${input.ext}`;
+    const data =
+      input.data instanceof ArrayBuffer
+        ? input.data
+        : (input.data.buffer.slice(
+            input.data.byteOffset,
+            input.data.byteOffset + input.data.byteLength,
+          ) as ArrayBuffer);
+    await this.bucket.put(key, data, {
+      httpMetadata: { contentType: input.contentType, cacheControl: IMAGE_CACHE_CONTROL },
     });
-    return { url: blob.url };
+    return { url: imageUrlForKey(key, this.siteUrl) };
   }
 
   async delete(url: string): Promise<void> {
-    await del(url, { token: this.token });
+    const key = imageKeyFromUrl(url, this.siteUrl);
+    if (key) await this.bucket.delete(key);
   }
 
   owns(url: string): boolean {
-    return isVercelBlobUrl(url);
+    return imageKeyFromUrl(url, this.siteUrl) !== null;
   }
 
   async list(input: { prefix: string; cursor?: string }): Promise<{
     blobs: StoredBlob[];
     cursor?: string;
   }> {
-    const page = await list({
-      prefix: input.prefix,
-      cursor: input.cursor,
-      token: this.token,
-    });
+    // Con la barra al final: `u/abc` a secas también encontraría `u/abcd/...`.
+    const prefix = input.prefix.endsWith("/") ? input.prefix : `${input.prefix}/`;
+    const page = await this.bucket.list({ prefix, cursor: input.cursor, limit: 1000 });
     return {
-      blobs: page.blobs.map((b) => ({
-        url: b.url,
-        size: b.size,
-        uploadedAt: new Date(b.uploadedAt),
+      blobs: page.objects.map((o) => ({
+        url: imageUrlForKey(o.key, this.siteUrl),
+        size: o.size,
+        uploadedAt: new Date(o.uploaded),
       })),
-      cursor: page.hasMore ? page.cursor : undefined,
+      cursor: page.truncated ? page.cursor : undefined,
     };
   }
 
   async deleteMany(urls: string[]): Promise<void> {
-    if (urls.length === 0) return;
-    await del(urls, { token: this.token });
+    const keys = urls
+      .map((url) => imageKeyFromUrl(url, this.siteUrl))
+      .filter((key): key is string => key !== null);
+    if (keys.length === 0) return;
+    await this.bucket.delete(keys);
   }
 
+  /** Lee del bucket por clave: nunca sale a la red, así que no hay SSRF posible. */
   async download(url: string): Promise<{ data: ArrayBuffer; contentType: string } | null> {
-    if (!this.owns(url)) return null;
-    const res = await fetch(url);
-    if (!res.ok) return null;
+    const key = imageKeyFromUrl(url, this.siteUrl);
+    if (!key) return null;
+    const object = await this.bucket.get(key);
+    if (!object) return null;
     return {
-      data: await res.arrayBuffer(),
-      contentType: res.headers.get("content-type") ?? "application/octet-stream",
+      data: await object.arrayBuffer(),
+      contentType: object.httpMetadata?.contentType ?? "application/octet-stream",
     };
   }
 }
 
 /**
- * Devuelve el storage activo, o `null` si no hay backend configurado (falta
- * `BLOB_READ_WRITE_TOKEN`). Los llamadores degradan con gracia: sin storage, la
- * subida responde 503 y la UI recae en imágenes por URL. Provisionar el store de
- * Blob y setear el token es un paso de infraestructura del owner.
+ * El bucket de imágenes del Worker (`KINO_IMAGES` en `wrangler.jsonc`), o `null`
+ * fuera de Cloudflare. En `pnpm dev` lo simula `initOpenNextCloudflareForDev`
+ * desde `next.config.ts`.
+ */
+export function getImageBucket(): R2BucketLike | null {
+  try {
+    const env = getCloudflareContext().env as unknown as { KINO_IMAGES?: R2BucketLike };
+    return env.KINO_IMAGES ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Devuelve el storage activo, o `null` si no hay bucket. Los llamadores degradan
+ * con gracia: sin storage, la subida responde 503 y la UI recae en imágenes por URL.
  */
 export function getImageStorage(): ImageStorage | null {
-  const token = process.env.BLOB_READ_WRITE_TOKEN;
-  if (!token) return null;
-  return new VercelBlobStorage(token);
+  const bucket = getImageBucket();
+  return bucket ? new R2ImageStorage(bucket) : null;
 }

@@ -6,7 +6,7 @@ Instrumento de planificación construido alrededor de la gestión de energía co
 
 Lo que no se rompe, y por qué:
 
-- **$0/mes de infraestructura**, dentro de los free tiers de Vercel y Convex. Sin Redis, BullMQ ni servidor persistente.
+- **Ningún costo de infraestructura propio de Kino**: corre en el plan Workers Paid que la cuenta de Cloudflare ya paga, y dentro de los free tiers de Convex y R2. Sin Redis, BullMQ ni servidor persistente.
 - **La sesión la emite y la revoca Clerk.** Kino no guarda sesiones propias ni acepta otro token de navegador, para que cerrar una sesión desde el panel la corte de verdad.
 - **Lo reversible se escribe, lo que suplanta tu voz se propone, y lo irreversible o lo que toca credenciales no se toca desde un agente.** Es el principio de la casa y lo aplica `convex/lib/fn.ts`.
 - **Una fuente conectada entrega capturas, nunca tareas** (salvo `pva` y `github`). Una fuente nueva que escriba tareas necesita una decisión de Elias.
@@ -40,10 +40,10 @@ To fill in by Elias.
 ## Facts
 
 - production: https://www.usekino.dev
-- production branch: main (Vercel); `dev` produce previews
-- preview: Vercel previews de PRs y de `dev`, contra el deployment de dev de Convex
-- deploy: Vercel + Convex. `scripts/vercel-build.sh` corre `npx convex deploy --cmd 'pnpm build'` si hay `CONVEX_DEPLOY_KEY`; ninguna laptop tiene la clave de producción. Sin la clave (previews) se construye sólo Next contra el deployment de dev
-- entornos: `CONVEX_DEPLOY_KEY` sólo en la variable Production de Vercel y en ningún otro sitio; `NEXT_PUBLIC_CONVEX_URL` en la variable Preview de Vercel y en `.env.local`; las funciones de dev las publica `npx convex dev` desde la laptop
+- production branch: main
+- deploy: Worker `kino` de Cloudflare (cuenta `74d742a56640ae60d418d27091edabee`, `https://kino.eliasdlc2005.workers.dev`) construido con OpenNext, más Convex. `pnpm cf:build` (`scripts/cloudflare-build.sh`) corre `npx convex deploy --cmd 'opennextjs-cloudflare build'` si hay `CONVEX_DEPLOY_KEY`, y sin la clave construye sólo Next contra el `NEXT_PUBLIC_CONVEX_URL` del entorno; `pnpm cf:deploy` sube el Worker. Las `NEXT_PUBLIC_` se hornean en el build; los secretos del servidor (`CLERK_SECRET_KEY`, `KINO_MCP_SIGNING_JWK`, `KINO_MCP_KEY_ID`) van con `wrangler secret`. El proxy de Next 16 corre en Node y OpenNext lo soporta como experimental
+- imágenes: R2, bucket `kino-images`, binding `KINO_IMAGES`; las sirve `src/app/u/[userId]/[file]/route.ts` con la clave como ruta (`u/<userId>/<uuid>.<ext>`), la misma que tenían en Vercel Blob, así que una URL vieja de Blob y una nueva apuntan al mismo objeto
+- entornos: `.dev.vars` (ignorado por git) da los secretos a `pnpm cf:preview`; `NEXT_PUBLIC_CONVEX_URL` del deployment de dev en `.env.local`; las funciones de dev las publica `npx convex dev` desde la laptop. Vercel (proyecto `kino`, equipo `eliasdlcs-projects`) queda sin desplegar: el equipo responde 402
 - convex: dos deployments del mismo proyecto, `prod` y dev; cada uno con su instancia de Clerk (`pk_live_`/`sk_live_` y `pk_test_`/`sk_test_`)
 - backup: `.github/workflows/backup.yml`, 05:23 UTC, a Cloudflare R2 cifrado con `age`, retención 30 días (regla de ciclo de vida del bucket, no lógica del workflow); la clave privada `age` vive en el gestor de contraseñas de Elias
 - fila de `users`: la crea el webhook `user.created` de Clerk contra `https://<deployment>.convex.site/clerk/user-created` (`convex/http.ts`); sin ella `kinoQuery` responde `NO_USER`. Clerk lo entrega en paralelo al redirect, así que la persona puede llegar antes que su fila: `src/proxy.ts` llama a `users.ensure` una vez por navegador y lo apunta en la cookie `kino_fila`. Es el único sitio que corre antes del árbol; un layout competiría con su propia página, que Next renderiza en paralelo. `getServerSession` no escribe nada, porque corre en cada render de cada página
@@ -71,7 +71,7 @@ To fill in by Elias.
 Un cambio que toca una de estas pide revisar las otras:
 
 - **Tabla nueva:** `convex/schema.ts`, un test por tabla, su línea en la retención de abajo, y su cascada de borrado si lo necesita (`scripts/migrate-to-convex/cascadas.ts`, que un test mantiene igual al schema de Drizzle).
-- **Variable de entorno nueva:** `.env.example` en el mismo commit que la lee, y `npx convex env set` en cada deployment que la necesite. Cada deployment lleva `CLERK_JWT_ISSUER_DOMAIN`, `CLERK_WEBHOOK_SIGNING_SECRET`, `KINO_CRONS_APAGADOS` (sólo apaga, nunca enciende, para que olvidarla en producción no deje a nadie sin avisos; vale `true` en dev, donde no hay a quién notificar), `KINO_MCP_JWKS` (la mitad pública de la clave con la que firma su Vercel; en dev, también la de pruebas de agentbox, con su propio kid), `ENCRYPTION_KEY`, el par VAPID (la privada firma además los botones de las notificaciones), `RESEND_API_KEY`, `RESEND_FROM` y `KINO_APP_URL`.
+- **Variable de entorno nueva:** `.env.example` en el mismo commit que la lee, y `npx convex env set` en cada deployment que la necesite. Cada deployment lleva `CLERK_JWT_ISSUER_DOMAIN`, `CLERK_WEBHOOK_SIGNING_SECRET`, `KINO_CRONS_APAGADOS` (sólo apaga, nunca enciende, para que olvidarla en producción no deje a nadie sin avisos; vale `true` en dev, donde no hay a quién notificar), `KINO_MCP_JWKS` (la mitad pública de la clave con la que firma su Worker, `kid` `kino-mcp-cloudflare` en producción; en dev, también la de pruebas de agentbox, con su propio kid), `ENCRYPTION_KEY`, el par VAPID (la privada firma además los botones de las notificaciones), `RESEND_API_KEY`, `RESEND_FROM` y `KINO_APP_URL`.
 - **Función de Convex nueva:** su constructor de alcance, y clasificarla en `src/features/mcp/tools/catalog.ts` (`readTool`, `proposeTool` o `writeTool`, con su `ref` y `perfil`) o en `SIN_TOOL` con su motivo. Ningún test obliga a lo segundo; es parte de escribirla. `catalog.test.ts` fija la lista de nombres como contrato visible.
 - **Escritura que cambie fecha, estado o intensidad de una tarea:** llama a `recalcularAviso` (y un cambio de zona, silencio o intensidad en Ajustes, a `recalcularAvisosDe`). El cron sólo lee `tasks.by_nextReminder` y `userSettings.by_nextDigest`; si se olvida, el resumen de la mañana repara al día siguiente, pero eso es la red, no el diseño.
 - **Texto libre nuevo:** lleva `.max()` con su cifra y motivo (`PAGE_CONTENT_MAX` 500.000, `TASK_DESCRIPTION_MAX` 10.000, `TEXT_ANCHOR_MAX` 2.000). El tope es de escritura: lo ya guardado se lee igual.

@@ -24,6 +24,9 @@ allowBuilds:
   sharp: true
   unrs-resolver: true
   utf-8-validate: false
+  # El runtime local de Workers que usan wrangler y OpenNext (`opennextjs-cloudflare
+  # preview`). Su script descarga el binario de la plataforma.
+  workerd: true
 minimumReleaseAgeExclude:
   - '@clerk/nextjs@7.9.1'
   - '@clerk/react@6.15.1'
