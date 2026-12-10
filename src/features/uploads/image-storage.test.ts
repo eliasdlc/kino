@@ -47,7 +47,7 @@ describe("isVercelBlobUrl", () => {
 
 describe("imageKeyFromUrl", () => {
   const SITE = "https://www.usekino.dev";
-  const KEY = "u/pd71atywffxcvjddjz3rtzfzzn8ds9bd/46155451-f197-48eb-9139-82b0d7e2c443.webp";
+  const KEY = "u/usuario1/foto-uno.webp";
 
   it("reconoce la URL nueva, servida por el propio sitio", () => {
     expect(imageKeyFromUrl(`${SITE}/${KEY}`, SITE)).toBe(KEY);
@@ -55,7 +55,7 @@ describe("imageKeyFromUrl", () => {
 
   it("reconoce la URL vieja de Vercel Blob con la misma clave", () => {
     // Las imágenes subidas antes de la mudanza se copiaron a R2 con su ruta.
-    expect(imageKeyFromUrl(`https://dkujga0zeeil6ptj.public.blob.vercel-storage.com/${KEY}`, SITE)).toBe(KEY);
+    expect(imageKeyFromUrl(`https://abc123.public.blob.vercel-storage.com/${KEY}`, SITE)).toBe(KEY);
   });
 
   it("rechaza otro host aunque la ruta tenga forma de clave", () => {
